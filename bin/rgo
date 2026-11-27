@@ -1,0 +1,20 @@
+#!/bin/bash
+# rgo: run a go command on a remote build host instead of this machine.
+# Usage (from anywhere inside a Go module): rgo test -race ./...
+# The git repo is rsynced to ~/rgo/<repo> on the host, then `go <args>` runs in the same subdirectory.
+# Env:
+#   RGO_HOST     ssh host to build on (default: gcp)
+#   RGO_EXCLUDE  extra rsync exclude patterns, space-separated (e.g. "android apple")
+# A .rgoignore file at the repo root is read as rsync excludes too; .gitignore rules are honored.
+set -euo pipefail
+host="${RGO_HOST:-gcp}"
+root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+rel=$(python3 -c 'import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$PWD" "$root")
+remote="rgo/$(basename "$root")"
+excludes=(--exclude .git --exclude node_modules --exclude .build --exclude DerivedData --filter=':- .gitignore')
+[ -f "$root/.rgoignore" ] && excludes+=(--exclude-from="$root/.rgoignore")
+for pattern in ${RGO_EXCLUDE:-}; do excludes+=(--exclude "$pattern"); done
+ssh -o BatchMode=yes "$host" "mkdir -p $remote"
+rsync -az --delete "${excludes[@]}" -e "ssh -o BatchMode=yes" "$root/" "$host:$remote/"
+args=$(printf '%q ' "$@")
+exec ssh -o BatchMode=yes "$host" "export PATH=\$PATH:/usr/local/go/bin:\$HOME/go/bin; cd ~/$remote/$rel && go $args"

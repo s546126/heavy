@@ -1,0 +1,9 @@
+#!/bin/bash
+# heavy: run a memory-heavy command (xcodebuild, vite build, vitest, tsc, swift build, ...)
+# one at a time across every agent session on this 16 GB Mac. Others wait in line.
+# Usage: heavy xcodebuild ... | heavy npx vitest run ... | heavy npm run build
+lock=/tmp/heavy-job.lock
+if ! lockf -s -t 0 "$lock" true 2>/dev/null; then
+  echo "heavy: another heavy job is running; waiting for it to finish..." >&2
+fi
+exec lockf -s "$lock" "$@"
