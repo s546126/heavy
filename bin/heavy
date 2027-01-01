@@ -1,9 +1,32 @@
 #!/bin/bash
 # heavy: run a memory-heavy command (xcodebuild, vite build, vitest, tsc, swift build, ...)
-# one at a time across every agent session on this 16 GB Mac. Others wait in line.
+# one at a time across every agent session on this machine. Others wait in line.
 # Usage: heavy xcodebuild ... | heavy npx vitest run ... | heavy npm run build
-lock=/tmp/heavy-job.lock
-if ! lockf -s -t 0 "$lock" true 2>/dev/null; then
+# Env:
+#   HEAVY_LOCK  lock file to share (default: /tmp/heavy-job.lock)
+lock="${HEAVY_LOCK:-/tmp/heavy-job.lock}"
+
+usage() { echo "usage: heavy <command> [args...]   run a command under the machine-wide lock $lock"; }
+case "${1:-}" in
+  "") usage >&2; exit 64 ;;
+  -h|--help) usage; exit 0 ;;
+esac
+
+# Already inside a heavy job that holds this lock (`heavy npm test` whose script
+# calls heavy again): waiting here would wait for ourselves forever.
+[ "${HEAVY_HELD:-}" = "$lock" ] && exec "$@"
+export HEAVY_HELD="$lock"
+
+if command -v lockf >/dev/null; then # macOS, FreeBSD
+  try=(lockf -s -t 0 "$lock" true) busy=75 run=(lockf -s "$lock")
+elif command -v flock >/dev/null; then # Linux
+  try=(flock -n "$lock" true) busy=1 run=(flock -o "$lock")
+else
+  echo "heavy: needs lockf (macOS, BSD) or flock (Linux)" >&2
+  exit 69
+fi
+"${try[@]}" 2>/dev/null
+if [ $? -eq "$busy" ]; then
   echo "heavy: another heavy job is running; waiting for it to finish..." >&2
 fi
-exec lockf -s "$lock" "$@"
+exec "${run[@]}" "$@"
