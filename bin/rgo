@@ -7,14 +7,30 @@
 #   RGO_EXCLUDE  extra rsync exclude patterns, space-separated (e.g. "android apple")
 # A .rgoignore file at the repo root is read as rsync excludes too; .gitignore rules are honored.
 set -euo pipefail
+if [ $# -eq 0 ]; then
+  echo "usage: rgo <go arguments>   e.g. rgo test ./...   (build host: RGO_HOST, default gcp)" >&2
+  exit 64
+fi
 host="${RGO_HOST:-gcp}"
-root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-rel=$(python3 -c 'import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$PWD" "$root")
-remote="rgo/$(basename "$root")"
+if root=$(git rev-parse --show-toplevel 2>/dev/null); then
+  rel=$(git rev-parse --show-prefix) # from git, so a symlink in $PWD cannot skew it
+else
+  root=$PWD rel=
+fi
+# The directory name goes through the remote shell: keep only safe characters, and
+# add a checksum when that changed it so two such repos never share a directory.
+name=$(basename "$root")
+safe=$(printf %s "$name" | LC_ALL=C tr -c 'A-Za-z0-9._-' _)
+[ "$safe" = "$name" ] || safe="$safe-$(printf %s "$name" | cksum | cut -d' ' -f1)"
+remote="rgo/$safe"
 excludes=(--exclude .git --exclude node_modules --exclude .build --exclude DerivedData --filter=':- .gitignore')
 [ -f "$root/.rgoignore" ] && excludes+=(--exclude-from="$root/.rgoignore")
 for pattern in ${RGO_EXCLUDE:-}; do excludes+=(--exclude "$pattern"); done
-ssh -o BatchMode=yes "$host" "mkdir -p $remote"
+if ! ssh -o BatchMode=yes "$host" "mkdir -p $remote"; then
+  echo "rgo: cannot use build host '$host'. Set RGO_HOST to an ssh host that accepts your key." >&2
+  exit 255
+fi
 rsync -az --delete "${excludes[@]}" -e "ssh -o BatchMode=yes" "$root/" "$host:$remote/"
 args=$(printf '%q ' "$@")
-exec ssh -o BatchMode=yes "$host" "export PATH=\$PATH:/usr/local/go/bin:\$HOME/go/bin; cd ~/$remote/$rel && go $args"
+dir=$(printf %q "./$rel")
+exec ssh -o BatchMode=yes "$host" "export PATH=\$PATH:/usr/local/go/bin:\$HOME/go/bin; cd ~/$remote/$dir && go $args"
